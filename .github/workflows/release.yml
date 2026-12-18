@@ -126,7 +126,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.arch }} .dmg + CLI)
     needs: meta
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:

@@ -2,20 +2,39 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/release/deformator-app"
-APP="$ROOT/target/release/Deformator.app"
+TARGET_TRIPLE="${1:-}"
+VERSION="${2:-0.1.0}"
+
+if [[ -n "$TARGET_TRIPLE" ]]; then
+  BIN_DIR="$ROOT/target/$TARGET_TRIPLE/release"
+else
+  BIN_DIR="$ROOT/target/release"
+fi
+
+BIN="$BIN_DIR/deformator-app"
+APP="$BIN_DIR/Deformator.app"
+ICON="$ROOT/assets/icons/deformator.icns"
 
 if [[ ! -f "$BIN" ]]; then
   echo "Building release deformator-app..."
-  cargo build --release -p deformator-gui --manifest-path "$ROOT/Cargo.toml"
+  if [[ -n "$TARGET_TRIPLE" ]]; then
+    cargo build --release --target "$TARGET_TRIPLE" -p deformator-gui --manifest-path "$ROOT/Cargo.toml"
+  else
+    cargo build --release -p deformator-gui --manifest-path "$ROOT/Cargo.toml"
+  fi
 fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/deformator-app"
 chmod +x "$APP/Contents/MacOS/deformator-app"
+strip -x "$APP/Contents/MacOS/deformator-app" 2>/dev/null || true
 
-cat > "$APP/Contents/Info.plist" << 'PLIST'
+if [[ -f "$ICON" ]]; then
+  cp "$ICON" "$APP/Contents/Resources/deformator.icns"
+fi
+
+cat > "$APP/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -27,11 +46,13 @@ cat > "$APP/Contents/Info.plist" << 'PLIST'
     <key>CFBundleIdentifier</key>
     <string>io.deformator.app</string>
     <key>CFBundleVersion</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleExecutable</key>
     <string>deformator-app</string>
+    <key>CFBundleIconFile</key>
+    <string>deformator.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>

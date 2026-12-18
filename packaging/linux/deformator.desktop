@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Deformator
+GenericName=12-Stem Audio Source Separator
+Comment=Pure-Rust 12-stem audio and video source separation powered by Meta DeFormer
+Exec=deformator-app %F
+Icon=deformator
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+MimeType=audio/mpeg;audio/wav;audio/flac;audio/ogg;audio/mp4;audio/aac;audio/x-aiff;video/mp4;video/x-matroska;video/webm;video/quicktime;
+StartupWMClass=Deformator

@@ -1,0 +1,176 @@
+name: Release Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach installers to (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  linux-packages:
+    name: Linux (.deb, .pkg.tar.zst, .AppImage, .tar.gz)
+    needs: meta
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux audio/window dev headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            pkg-config \
+            zstd \
+            file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release workspace
+        run: cargo build --release --workspace
+      - name: Package .deb, Arch .pkg.tar.zst, .AppImage, and .tar.gz
+        run: ./packaging/linux/build-packages.sh "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/*
+
+  linux-fedora-rpm:
+    name: Linux Fedora / RHEL (.rpm)
+    needs: meta
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:41
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Fedora build toolchain & audio/window headers
+        run: |
+          dnf install -y \
+            gcc gcc-c++ make pkgconfig \
+            alsa-lib-devel libxkbcommon-devel wayland-devel \
+            rpm-build curl findutils binutils
+      - name: Install Rust stable
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build release workspace on Fedora
+        run: cargo build --release --workspace
+      - name: Package Fedora .rpm
+        run: ./packaging/linux/build-rpm.sh "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-fedora-rpm
+          path: dist/*.rpm
+
+  windows-x86_64:
+    name: Windows x86_64 (.exe installer + portable .zip)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release workspace
+        run: cargo build --release --workspace
+      - name: Build Inno Setup installer & portable zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$env:VERSION" "packaging\windows\deformator.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $stage = "dist\deformator-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\deformator-app.exe" "$stage\"
+          Copy-Item "target\release\deformator.exe" "$stage\"
+          Copy-Item "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md" "$stage\"
+          Compress-Archive -Path $stage -DestinationPath "dist\Deformator-$env:VERSION-windows-x86_64-portable.zip" -Force
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*
+
+  macos:
+    name: macOS (${{ matrix.arch }} .dmg + CLI)
+    needs: meta
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release workspace (${{ matrix.target }})
+        run: cargo build --release --workspace --target "${{ matrix.target }}"
+      - name: Package macOS .dmg & CLI tarball
+        run: ./scripts/package-macos-dmg.sh "${{ needs.meta.outputs.version }}" "${{ matrix.arch }}" "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release Assets
+    needs: [meta, linux-packages, linux-fedora-rpm, windows-x86_64, macos]
+    if: always() && (needs.linux-packages.result == 'success' || needs.linux-fedora-rpm.result == 'success' || needs.windows-x86_64.result == 'success' || needs.macos.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-dist
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: |
+          cd all-dist
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+      - name: Upload installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Deformator $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" all-dist/* --clobber

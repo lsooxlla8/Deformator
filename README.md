@@ -70,6 +70,25 @@ Checkpoints are downloaded directly on demand from
 | `deformer_paper_adv` | 155.8M | 623 MB | 6.96 dB | ~41 TFLOPs |
 | `deformer_paper` | 155.8M | 623 MB | 6.56 dB | ~41 TFLOPs |
 
+## Download
+
+Pre-built installers for macOS, Windows, and Linux are published on the
+[Releases page](https://github.com/lsooxlla8/Deformator/releases/latest):
+
+| Platform | Installer / Package |
+|---|---|
+| **macOS (Apple Silicon)** | `Deformator-*-macos-arm64.dmg` (drag to Applications) |
+| **macOS (Intel)** | `Deformator-*-macos-x86_64.dmg` |
+| **Windows 10/11 (x64)** | `Deformator-*-windows-x86_64-setup.exe` or `-portable.zip` |
+| **Ubuntu / Debian / Mint / Pop!_OS** | `deformator_*_amd64.deb` (`sudo apt install ./deformator_*.deb`) |
+| **Fedora / RHEL / Nobara / openSUSE** | `deformator-*-1.fedora.x86_64.rpm` (`sudo dnf install ./deformator-*.rpm`) |
+| **Arch / Manjaro / CachyOS** | `deformator-*-1-x86_64.pkg.tar.zst` (`sudo pacman -U deformator-*.pkg.tar.zst`) |
+| **Universal Linux** | `Deformator-*-linux-x86_64.AppImage` or `.tar.gz` |
+
+> **macOS note:** Because the `.app` bundle is ad-hoc signed, if macOS
+> Gatekeeper shows a warning on first launch, run
+> `xattr -cr /Applications/Deformator.app` once.
+
 ## Build
 
 ```sh

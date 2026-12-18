@@ -1,0 +1,33 @@
+[package]
+name = "deformator-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["wgpu", "flex"]
+wgpu = ["burn/wgpu", "burn/fusion"]
+metal = ["burn/metal", "burn/fusion"]
+vulkan = ["burn/vulkan", "burn/fusion"]
+cuda = ["burn/cuda", "burn/fusion"]
+flex = ["burn/flex"]
+ndarray = ["burn/ndarray"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+tracing.workspace = true
+half.workspace = true
+sha2.workspace = true
+hex.workspace = true
+directories.workspace = true
+deformator-pt.workspace = true
+deformator-audio.workspace = true
+burn = { version = "0.22", default-features = false, features = ["std", "autotune"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+burn = { version = "0.22", default-features = false, features = ["metal", "fusion"] }

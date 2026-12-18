@@ -1,0 +1,29 @@
+[package]
+name = "deformator-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "deformator-app"
+path = "src/main.rs"
+
+[features]
+default = ["wgpu", "flex"]
+wgpu = ["deformator-engine/wgpu"]
+metal = ["deformator-engine/metal"]
+vulkan = ["deformator-engine/vulkan"]
+cuda = ["deformator-engine/cuda"]
+flex = ["deformator-engine/flex"]
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+deformator-pt.workspace = true
+deformator-audio.workspace = true
+deformator-engine.workspace = true
+eframe = "0.38"
+rfd = "0.15"
+cpal = "0.18"
+open = "5.3"

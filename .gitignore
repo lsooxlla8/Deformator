@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+*.pt
+*.wav
+*.flac
+*.mp3
+*.mp4
+*.mkv
+/separated
+/test_artifacts

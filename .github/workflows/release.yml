@@ -169,8 +169,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Deformator $TAG" --generate-notes
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "Deformator $TAG" --generate-notes
           fi
-          gh release upload "$TAG" all-dist/* --clobber
+          gh release upload "$TAG" all-dist/* --repo "$REPO" --clobber

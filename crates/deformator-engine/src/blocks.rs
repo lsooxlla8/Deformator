@@ -38,19 +38,9 @@ impl JointFusionLayer {
         })
     }
 
-    /// `x, skip [B, C, Fr, T] -> [B, C, Fr, T]`.
+    /// `x, skip [B, C, Fr, T] -> [B, C, Fr, T]` (supports batched multi-stem decoding!).
     pub fn forward(&self, x: Tensor<4>, skip: Tensor<4>) -> Tensor<4> {
         let [b, c, fr, t] = x.dims();
-        // Process each batch item (each slot) independently to keep peak VRAM small.
-        if b > 1 {
-            let mut outs = Vec::with_capacity(b);
-            for i in 0..b {
-                let xi = x.clone().slice([i..i + 1, 0..c, 0..fr, 0..t]);
-                let si = skip.clone().slice([i..i + 1, 0..c, 0..fr, 0..t]);
-                outs.push(self.fuse_single(xi, si, 1, c, fr, t));
-            }
-            return Tensor::cat(outs, 0);
-        }
         self.fuse_single(x, skip, b, c, fr, t)
     }
 

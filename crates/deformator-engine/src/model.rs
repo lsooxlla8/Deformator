@@ -241,50 +241,88 @@ impl DeFormerModel {
         let [_, _, fr, t, c] = slots.dims();
         let slots_cfirst = slots.permute([0, 1, 4, 2, 3]); // [1, K, C, Fr, T]
 
-        // 4. Shared decoder: decode each requested slot sequentially to keep VRAM minimal
-        //    and skip unselected stems completely!
+        // 4. Shared decoder: batch 4 active stems at a time through shared JointFusion +
+        //    BandSplitUp stages (4x fewer GPU dispatches & weight reads while keeping VRAM < 400 MB),
+        //    then run per-slot readout for each stem in the batch!
         let mut decoded_specs: Vec<f32> =
             Vec::with_capacity(active_slots.len() * 2 * n_ch * n_freq * n_time);
         let n_levels = levels.len();
         let total_slots = active_slots.len();
+        const DECODE_BATCH: usize = 4;
 
-        for (slot_pos, &slot_idx) in active_slots.iter().enumerate() {
+        let mut batch_start = 0;
+        while batch_start < total_slots {
             if is_cancelled(cancel) {
                 return Err(EngineError::Cancelled);
             }
-            let slot_name = self.config.sources[slot_idx].clone();
-            let mut h = slots_cfirst
-                .clone()
-                .slice([0..1, slot_idx..slot_idx + 1, 0..c, 0..fr, 0..t])
-                .squeeze_dim::<4>(1); // [1, C, Fr, T]
+            let batch_end = (batch_start + DECODE_BATCH).min(total_slots);
+            let batch_slots = &active_slots[batch_start..batch_end];
+            let bs = batch_slots.len();
 
+            // Gather `[bs, C, Fr, T]` for this batch of active slots.
+            let mut slot_tensors = Vec::with_capacity(bs);
+            for &slot_idx in batch_slots {
+                slot_tensors.push(
+                    slots_cfirst
+                        .clone()
+                        .slice([0..1, slot_idx..slot_idx + 1, 0..c, 0..fr, 0..t])
+                        .squeeze_dim::<4>(1),
+                );
+            }
+            let mut h = if bs == 1 {
+                slot_tensors.pop().unwrap()
+            } else {
+                Tensor::cat(slot_tensors, 0)
+            };
+
+            let lead_slot = batch_slots[0];
+            let lead_name = self.config.sources[lead_slot].clone();
             for stage in 0..n_levels {
                 if is_cancelled(cancel) {
                     return Err(EngineError::Cancelled);
                 }
                 on_stage(RenderStage::DecodeSlot {
-                    slot_idx,
-                    slot_name: slot_name.clone(),
-                    done_slots: slot_pos,
+                    slot_idx: lead_slot,
+                    slot_name: lead_name.clone(),
+                    done_slots: batch_start,
                     total_slots,
                     stage: stage + 1,
                     total_stages: n_levels,
                 });
                 let (skip, sizes, sizes_in) = &levels[n_levels - 1 - stage];
-                h = self.fusions[stage].forward(h, skip.clone());
+                let skip_batched = if bs == 1 {
+                    skip.clone()
+                } else {
+                    skip.clone().repeat_dim(0, bs)
+                };
+                h = self.fusions[stage].forward(h, skip_batched);
                 if stage < self.upsamplers.len() {
                     h = self.upsamplers[stage].forward(h, sizes, sizes_in);
                 } else {
-                    h = self.readout.forward_slot(slot_idx, h, sizes, sizes_in);
+                    // Final stage uses per-slot weights: decode each slot in the batch cleanly.
+                    let [_, hc, hfr, ht] = h.dims();
+                    for (bi, &slot_idx) in batch_slots.iter().enumerate() {
+                        if is_cancelled(cancel) {
+                            return Err(EngineError::Cancelled);
+                        }
+                        let hi = if bs == 1 {
+                            h.clone()
+                        } else {
+                            h.clone().slice([bi..bi + 1, 0..hc, 0..hfr, 0..ht])
+                        };
+                        let out_i = self.readout.forward_slot(slot_idx, hi, sizes, sizes_in);
+                        let spec_f32: Vec<f32> = out_i
+                            .cast(DType::F32)
+                            .into_data()
+                            .try_to_vec::<f32>()
+                            .map_err(|e| {
+                                EngineError::Runtime(format!("tensor readback failed: {e:?}"))
+                            })?;
+                        decoded_specs.extend_from_slice(&spec_f32);
+                    }
                 }
             }
-
-            let spec_f32: Vec<f32> = h
-                .cast(DType::F32)
-                .into_data()
-                .try_to_vec::<f32>()
-                .map_err(|e| EngineError::Runtime(format!("tensor readback failed: {e:?}")))?;
-            decoded_specs.extend_from_slice(&spec_f32);
+            batch_start = batch_end;
         }
 
         // Release GPU tensors before CPU iSTFT.

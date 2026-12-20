@@ -31,10 +31,13 @@ impl RmsNorm {
     }
 }
 
-/// Precomputed 2-axis FIS-RoPE tables `(cos, sin)` of shape `[1, 1, L, head_dim]`.
+/// Precomputed 2-axis FIS-RoPE tables `(cos, sin_signed)` of shape `[1, 1, L, head_dim]`.
+/// `sin_signed` stores `-sin` at even indices and `+sin` at odd indices so rotation is a
+/// single fusable `x * cos + x.reshape([.., D/2, 2]).flip([4]).reshape([.., D]) * sin_signed`
+/// with zero `slice` or `Tensor::cat` allocations.
 pub struct RotaryCache {
     cos: Tensor<4>,
-    sin: Tensor<4>,
+    sin_signed: Tensor<4>,
     head_dim: usize,
 }
 
@@ -57,7 +60,7 @@ impl RotaryCache {
 
         let seq_len = n_streams * n_tokens;
         let mut cos_vec = Vec::with_capacity(seq_len * head_dim);
-        let mut sin_vec = Vec::with_capacity(seq_len * head_dim);
+        let mut sin_signed_vec = Vec::with_capacity(seq_len * head_dim);
 
         for s in 0..n_streams {
             for t in 0..n_tokens {
@@ -70,8 +73,8 @@ impl RotaryCache {
                     let sn = a.sin() as f32;
                     cos_vec.push(c);
                     cos_vec.push(c);
-                    sin_vec.push(sn);
-                    sin_vec.push(sn);
+                    sin_signed_vec.push(-sn);
+                    sin_signed_vec.push(sn);
                 }
                 // Axis 1: in-stream token position (interleaved pairs)
                 for &inv in &inv_freq {
@@ -80,30 +83,38 @@ impl RotaryCache {
                     let sn = a.sin() as f32;
                     cos_vec.push(c);
                     cos_vec.push(c);
-                    sin_vec.push(sn);
-                    sin_vec.push(sn);
+                    sin_signed_vec.push(-sn);
+                    sin_signed_vec.push(sn);
                 }
             }
         }
 
         let opts = TensorCreationOptions::new(device.clone()).with_dtype(dtype);
         let cos = Tensor::<4>::from_data(TensorData::new(cos_vec, [1, 1, seq_len, head_dim]), opts.clone());
-        let sin = Tensor::<4>::from_data(TensorData::new(sin_vec, [1, 1, seq_len, head_dim]), opts);
+        let sin_signed = Tensor::<4>::from_data(
+            TensorData::new(sin_signed_vec, [1, 1, seq_len, head_dim]),
+            opts,
+        );
 
-        Self { cos, sin, head_dim }
+        Self {
+            cos,
+            sin_signed,
+            head_dim,
+        }
     }
 
     /// Rotate adjacent channel pairs of `x [B, H, L, head_dim]`:
-    /// `x_rot = stack((-x[..., 1::2], x[..., 0::2]), dim=-1).reshape_as(x)`
+    /// `(x0, x1) -> (x0 * cos - x1 * sin, x1 * cos + x0 * sin)` using fusable `flip([4])`
+    /// with zero slice/cat copies.
     pub fn rotate(&self, x: Tensor<4>) -> Tensor<4> {
         let [b, h, l, d] = x.dims();
         debug_assert_eq!(d, self.head_dim);
-        let half_d = d / 2;
-        let pairs = x.clone().reshape([b, h, l, half_d, 2]);
-        let even = pairs.clone().slice([0..b, 0..h, 0..l, 0..half_d, 0..1]);
-        let odd = pairs.slice([0..b, 0..h, 0..l, 0..half_d, 1..2]);
-        let x_rot = Tensor::cat(vec![odd.neg(), even], 4).reshape([b, h, l, d]);
-        x * self.cos.clone() + x_rot * self.sin.clone()
+        let swapped = x
+            .clone()
+            .reshape([b, h, l, d / 2, 2])
+            .flip([4])
+            .reshape([b, h, l, d]);
+        x * self.cos.clone() + swapped * self.sin_signed.clone()
     }
 }
 
@@ -177,9 +188,11 @@ impl JointAttention {
 
         // Size micro-batches for high GPU occupancy while keeping VRAM strictly bounded
         // (well inside 8 GB RTX 4060 Ti VRAM without PCIe spillover).
+        // Prefer an exact divisor of `b` (e.g. 186 -> 31, 174 -> 29) so CubeCL only
+        // compiles & autotunes ONE batch shape instead of two!
         let elem_bytes = if is_f32 { 4usize } else { 2usize };
         let qkv_per_b = (l * 3 * c * elem_bytes).max(1);
-        let chunk_b = if is_f32 {
+        let max_chunk = if is_f32 {
             let q_tile = l.min(256);
             let score_per_b = (h * q_tile * l * 4).max(1);
             let by_score = (64 * 1024 * 1024) / score_per_b;
@@ -189,6 +202,7 @@ impl JointAttention {
             // In FP16/BF16 FlashAttention uses O(L) VRAM — use large batches for high GPU occupancy!
             ((240 * 1024 * 1024) / qkv_per_b).clamp(1, 128)
         };
+        let chunk_b = pick_even_chunk(b, max_chunk);
 
         if b <= chunk_b {
             return self.forward_chunk(x, b, l, c, h, dh, is_f32);
@@ -266,6 +280,22 @@ impl JointAttention {
         let o = o.swap_dims(1, 2).reshape([b, l, c]);
         linear(o, self.out_w.clone(), Some(self.out_b.clone()))
     }
+}
+
+/// Pick a chunk size `<= max_chunk` that divides `b` evenly when possible (eliminating
+/// remainder-shape autotune stalls on DeFormer's `B = 186` -> `31` and `B = 174` -> `29`).
+fn pick_even_chunk(b: usize, max_chunk: usize) -> usize {
+    if b <= max_chunk {
+        return b;
+    }
+    let min_good = (max_chunk / 2).max(1);
+    for c in (min_good..=max_chunk).rev() {
+        if b % c == 0 {
+            return c;
+        }
+    }
+    let n_chunks = b.div_ceil(max_chunk);
+    b.div_ceil(n_chunks)
 }
 
 /// Memory-bounded Q-tiled scaled dot-product attention using standard matmul + softmax.

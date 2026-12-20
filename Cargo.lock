@@ -3047,7 +3047,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deformator-audio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flacenc",
  "hound",
@@ -3060,7 +3060,7 @@ dependencies = [
 
 [[package]]
 name = "deformator-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3074,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "deformator-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "burn",
@@ -3094,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "deformator-gui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3110,7 +3110,7 @@ dependencies = [
 
 [[package]]
 name = "deformator-pt"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "half",
  "hex",

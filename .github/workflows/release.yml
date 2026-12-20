@@ -123,37 +123,10 @@ jobs:
           name: windows-x86_64
           path: dist/*
 
-  macos:
-    name: macOS (${{ matrix.arch }} .dmg + CLI)
-    needs: meta
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build release workspace (${{ matrix.target }})
-        run: cargo build --release --workspace --target "${{ matrix.target }}"
-      - name: Package macOS .dmg & CLI tarball
-        run: ./scripts/package-macos-dmg.sh "${{ needs.meta.outputs.version }}" "${{ matrix.arch }}" "${{ matrix.target }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ matrix.arch }}
-          path: dist/*
-
   publish:
     name: Publish GitHub Release Assets
-    needs: [meta, linux-packages, linux-fedora-rpm, windows-x86_64, macos]
-    if: always() && (needs.linux-packages.result == 'success' || needs.linux-fedora-rpm.result == 'success' || needs.windows-x86_64.result == 'success' || needs.macos.result == 'success')
+    needs: [meta, linux-packages, linux-fedora-rpm, windows-x86_64]
+    if: always() && (needs.linux-packages.result == 'success' || needs.linux-fedora-rpm.result == 'success' || needs.windows-x86_64.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

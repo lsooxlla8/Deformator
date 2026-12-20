@@ -142,7 +142,7 @@ impl DeformatorApp {
             hf_token: std::env::var("HF_TOKEN").unwrap_or_default(),
             device_pref: DevicePreference::Auto,
             precision: Precision::F16,
-            overlap: 0.5,
+            overlap: 0.25,
             output_format: OutputFormat::WavF32,
             custom_output_dir: None,
             stem_enabled: [true; 12],
@@ -245,7 +245,7 @@ impl DeformatorApp {
                     let eta_s = p
                         .eta
                         .map(|d| format!("ETA {:.0}S", d.as_secs_f64()))
-                        .unwrap_or_else(|| "WARMUP".into());
+                        .unwrap_or_else(|| "JIT/TUNING".into());
                     let stage_txt = match &p.stage {
                         RenderStage::Idle => "OLA".into(),
                         RenderStage::Stft { .. } => "STFT".into(),

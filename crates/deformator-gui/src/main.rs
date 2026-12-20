@@ -8,6 +8,18 @@ mod widgets;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // winit 0.30 only implements file drag-and-drop (XDND) on X11/XWayland, not native Wayland.
+    // Prefer X11/XWayland when DISPLAY is available so drag-and-drop works on all Linux desktops
+    // (GNOME, KDE, Fedora, Ubuntu, Arch); users can opt into Wayland via DEFORMATOR_WAYLAND=1.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DEFORMATOR_WAYLAND").is_none()
+        && std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+    {
+        // SAFETY: called at startup before any worker threads are spawned.
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    }
+
     // When launched as a macOS `.app` bundle from Finder, CWD defaults to read-only `/`.
     // Move CWD into a guaranteed writable user directory so neither outputs nor caches hit os error 30.
     if let Ok(cwd) = std::env::current_dir() {

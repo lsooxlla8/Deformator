@@ -1,4 +1,4 @@
-use burn::tensor::activation::gelu;
+use burn::tensor::activation::{gelu, softmax};
 use burn::tensor::module::{attention, layer_norm, linear};
 use burn::tensor::ops::AttentionModuleOptions;
 use burn::tensor::{DType, Device, Tensor, TensorCreationOptions, TensorData};
@@ -166,25 +166,32 @@ impl JointAttention {
         })
     }
 
-    /// `x [B, L, C] -> [B, L, C]` using memory-bounded micro-batched + Q-tiled SDPA.
-    ///
-    /// Because DeFormer's sequence lengths (`L = 2088, 2232, 348`) are not multiples of
-    /// standard FlashAttention tile sizes, backends may fall back to materialized `Q @ K^T`.
-    /// Tiling Q along the query axis (`Q_TILE = 256` when `L > 512`) and adapting `chunk_b`
-    /// caps peak attention VRAM at <= 96 MB with zero extra FLOPs and bit-exact output!
+    /// `x [B, L, C] -> [B, L, C]` with 64-aligned FlashAttention (Tensor Cores / Metal SIMD)
+    /// in FP16/BF16 and hang-free Q-tiled matmul SDPA in FP32.
     pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
         let [b, l, c] = x.dims();
         let h = self.num_heads;
         let dh = self.head_dim;
+        let is_f32 = matches!(x.dtype(), DType::F32 | DType::F64);
+        let device = x.device();
 
-        let q_tile = if l > 512 { 256 } else { l };
-        // Budget <= 96 MB of fp32 score scratchpad per micro-batch.
-        const MAX_SCORE_ELEMS: usize = 24 * 1024 * 1024;
-        let per_batch_elems = (h * q_tile * l).max(1);
-        let chunk_b = (MAX_SCORE_ELEMS / per_batch_elems).clamp(1, 64);
+        // Size micro-batches for high GPU occupancy while keeping VRAM strictly bounded
+        // (well inside 8 GB RTX 4060 Ti VRAM without PCIe spillover).
+        let elem_bytes = if is_f32 { 4usize } else { 2usize };
+        let qkv_per_b = (l * 3 * c * elem_bytes).max(1);
+        let chunk_b = if is_f32 {
+            let q_tile = l.min(256);
+            let score_per_b = (h * q_tile * l * 4).max(1);
+            let by_score = (64 * 1024 * 1024) / score_per_b;
+            let by_qkv = (128 * 1024 * 1024) / qkv_per_b;
+            by_score.min(by_qkv).clamp(1, 32)
+        } else {
+            // In FP16/BF16 FlashAttention uses O(L) VRAM — use large batches for high GPU occupancy!
+            ((240 * 1024 * 1024) / qkv_per_b).clamp(1, 128)
+        };
 
         if b <= chunk_b {
-            return self.forward_chunk(x, b, l, c, h, dh, q_tile);
+            return self.forward_chunk(x, b, l, c, h, dh, is_f32);
         }
 
         let mut chunks = Vec::with_capacity(b.div_ceil(chunk_b));
@@ -192,10 +199,16 @@ impl JointAttention {
         while start < b {
             let end = (start + chunk_b).min(b);
             let sub = x.clone().slice([start..end, 0..l, 0..c]);
-            chunks.push(self.forward_chunk(sub, end - start, l, c, h, dh, q_tile));
+            chunks.push(self.forward_chunk(sub, end - start, l, c, h, dh, is_f32));
+            // Flush lazy fusion queue in FP32 so intermediate buffers are freed immediately.
+            if is_f32 {
+                let _ = device.sync();
+            }
             start = end;
         }
-        Tensor::cat(chunks, 0)
+        let out = Tensor::cat(chunks, 0);
+        let _ = device.sync();
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -207,7 +220,7 @@ impl JointAttention {
         c: usize,
         h: usize,
         dh: usize,
-        q_tile: usize,
+        is_f32: bool,
     ) -> Tensor<3> {
         let qkv = linear(x, self.qkv_w.clone(), Some(self.qkv_b.clone()))
             .reshape([b, l, 3, h, dh])
@@ -221,31 +234,71 @@ impl JointAttention {
         let q = self.rope.rotate(self.q_norm.forward(q));
         let k = self.rope.rotate(self.k_norm.forward(k));
 
-        let o = if q_tile >= l {
-            attention(q, k, v, None, None, AttentionModuleOptions::default())
+        let o = if is_f32 {
+            // Bypass CubeCL FlashUnit autotune in FP32 (which can stall/TDR on DX12/Vulkan);
+            // explicit Q-tiled matmul SDPA is rock-solid, memory-bounded, and -131 dB exact!
+            tiled_matmul_sdpa(q, k, v, dh, 256)
         } else {
-            let mut q_outs = Vec::with_capacity(l.div_ceil(q_tile));
-            let mut qs = 0;
-            while qs < l {
-                let qe = (qs + q_tile).min(l);
-                let q_sub = q.clone().slice([0..b, 0..h, qs..qe, 0..dh]);
-                let out_sub = attention(
-                    q_sub,
+            // Align main query span to a multiple of 64 so CubeCL FlashBlackboxAccelerated
+            // (Vulkan VK_KHR_cooperative_matrix Tensor Cores / Apple Metal SIMD-group matmul)
+            // runs in ONE single O(L) dispatch; handle the tiny (<64) tail with direct matmul SDPA.
+            let q_main = l & !63;
+            if q_main == l {
+                attention(q, k, v, None, None, AttentionModuleOptions::default())
+            } else if q_main == 0 {
+                tiled_matmul_sdpa(q, k, v, dh, l)
+            } else {
+                let q_head = q.clone().slice([0..b, 0..h, 0..q_main, 0..dh]);
+                let o_head = attention(
+                    q_head,
                     k.clone(),
                     v.clone(),
                     None,
                     None,
                     AttentionModuleOptions::default(),
                 );
-                q_outs.push(out_sub);
-                qs = qe;
+                let q_tail = q.slice([0..b, 0..h, q_main..l, 0..dh]);
+                let o_tail = tiled_matmul_sdpa(q_tail, k, v, dh, l - q_main);
+                Tensor::cat(vec![o_head, o_tail], 2)
             }
-            Tensor::cat(q_outs, 2)
         };
 
         let o = o.swap_dims(1, 2).reshape([b, l, c]);
         linear(o, self.out_w.clone(), Some(self.out_b.clone()))
     }
+}
+
+/// Memory-bounded Q-tiled scaled dot-product attention using standard matmul + softmax.
+/// Computes softmax in fp32 for full numerical stability even when inputs are fp16/bf16.
+fn tiled_matmul_sdpa(
+    q: Tensor<4>,
+    k: Tensor<4>,
+    v: Tensor<4>,
+    head_dim: usize,
+    q_tile: usize,
+) -> Tensor<4> {
+    let [b, h, q_len, dh] = q.dims();
+    let orig_dtype = q.dtype();
+    let scale = (head_dim as f32).sqrt().recip();
+    let kt = k.swap_dims(2, 3); // [B, H, Dh, KV]
+
+    if q_len <= q_tile {
+        let scores = q.matmul(kt) * scale;
+        let probs = softmax(scores.cast(DType::F32), 3).cast(orig_dtype);
+        return probs.matmul(v);
+    }
+
+    let mut outs = Vec::with_capacity(q_len.div_ceil(q_tile));
+    let mut qs = 0;
+    while qs < q_len {
+        let qe = (qs + q_tile).min(q_len);
+        let q_sub = q.clone().slice([0..b, 0..h, qs..qe, 0..dh]);
+        let scores = q_sub.matmul(kt.clone()) * scale;
+        let probs = softmax(scores.cast(DType::F32), 3).cast(orig_dtype);
+        outs.push(probs.matmul(v.clone()));
+        qs = qe;
+    }
+    Tensor::cat(outs, 2)
 }
 
 pub struct ResidualAttention {

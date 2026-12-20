@@ -214,6 +214,7 @@ impl DeMixBottleneck {
             }
             on_block(i + 1, total);
             h = block.forward(h);
+            let _ = h.device().sync();
         }
 
         let contracted = linear(h, self.contract_w.clone(), Some(self.contract_b.clone()));

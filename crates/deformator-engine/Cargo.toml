@@ -31,3 +31,6 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 burn = { version = "0.22", default-features = false, features = ["metal", "fusion"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+burn = { version = "0.22", default-features = false, features = ["vulkan", "fusion"] }

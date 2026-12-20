@@ -459,12 +459,22 @@ fn handle_bench(
 
     println!("Running warmup window (JIT kernel compile + autotune)...");
     let t_warm = Instant::now();
-    let _ = model.forward_segment(&mix, &slots, None)?;
+    let mut last_ts = Instant::now();
+    let _ = model.forward_segment_with_telemetry(&mix, &slots, None, |stage| {
+        let dt = last_ts.elapsed().as_secs_f64();
+        last_ts = Instant::now();
+        eprintln!("  [warm +{dt:>5.2}s] {stage:?}");
+    })?;
     println!("Warmup finished in {:.2}s", t_warm.elapsed().as_secs_f64());
 
     println!("Running timed 4.0s window...");
     let t_run = Instant::now();
-    let _ = model.forward_segment(&mix, &slots, None)?;
+    let mut last_ts = Instant::now();
+    let _ = model.forward_segment_with_telemetry(&mix, &slots, None, |stage| {
+        let dt = last_ts.elapsed().as_secs_f64();
+        last_ts = Instant::now();
+        eprintln!("  [run  +{dt:>5.2}s] {stage:?}");
+    })?;
     let secs = t_run.elapsed().as_secs_f64();
     println!("Timed window (4.0s audio, {} stems): {:.2}s", slots.len(), secs);
     println!(

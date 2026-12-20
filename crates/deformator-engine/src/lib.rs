@@ -72,9 +72,15 @@ pub fn resolve_device(pref: DevicePreference) -> (Device, &'static str) {
             {
                 return (Device::metal(Default::default()), "Apple Metal (CubeCL)");
             }
-            #[cfg(all(not(feature = "cuda"), not(target_os = "macos"), feature = "wgpu"))]
+            #[cfg(all(not(feature = "cuda"), not(target_os = "macos")))]
             {
-                return (Device::wgpu(Default::default()), "GPU (WGPU / Vulkan / DX12)");
+                // Pin Vulkan SPIR-V so Windows & Linux unlock VK_KHR_cooperative_matrix
+                // (Tensor Cores on NVIDIA RTX / AMD RDNA3+ / Intel Arc) instead of falling
+                // back to slow WGSL-only DX12!
+                return (
+                    Device::vulkan(Default::default()),
+                    "Vulkan SPIR-V (CubeCL)",
+                );
             }
             #[allow(unreachable_code)]
             (Device::default(), "Default")

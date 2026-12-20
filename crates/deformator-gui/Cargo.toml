@@ -18,6 +18,9 @@ flex = ["deformator-engine/flex"]
 
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+directories.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 deformator-pt.workspace = true

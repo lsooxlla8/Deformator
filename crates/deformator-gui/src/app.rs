@@ -16,6 +16,7 @@ use deformator_pt::{DeFormerCheckpoint, SLOT_NAMES};
 use eframe::egui::{self, Color32, RichText, Stroke, pos2, vec2};
 
 use crate::audio_player::{PlaybackSource, StemPlayer};
+use crate::settings::AppSettings;
 use crate::theme::{FuiColors, apply_fui_theme, font_bold, font_regular};
 use crate::widgets::{
     FuiIcon, LiveFrameAnalysis, PipelineTelemetry, ScopeInteraction, WaveformData, format_time,
@@ -111,6 +112,12 @@ pub struct DeformatorApp {
     stem_slot_map: Vec<usize>, // maps mixer index -> slot index 0..12
     has_stems: bool,
 
+    // Persistent settings & GUI renderer diagnostics
+    settings: AppSettings,
+    show_settings: bool,
+    gui_adapter_label: Arc<Mutex<String>>,
+    settings_restart_needed: bool,
+
     // Worker comms & log
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
@@ -119,7 +126,12 @@ pub struct DeformatorApp {
 }
 
 impl DeformatorApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_file: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_file: Option<PathBuf>,
+        settings: AppSettings,
+        gui_adapter_label: Arc<Mutex<String>>,
+    ) -> Self {
         apply_fui_theme(&cc.egui_ctx);
         let (tx, rx) = mpsc::channel();
         let models_dir = default_models_dir();
@@ -159,6 +171,10 @@ impl DeformatorApp {
             stem_rms: [0.0; 12],
             stem_slot_map: Vec::new(),
             has_stems: false,
+            settings,
+            show_settings: false,
+            gui_adapter_label,
+            settings_restart_needed: false,
             tx,
             rx,
             logs: Vec::new(),
@@ -1253,12 +1269,20 @@ impl DeformatorApp {
                 param_row(ui, "MODEL", &mut |ui, w| {
                     let action_w = if is_dl { 84.0 } else { 108.0 };
                     let combo_w = (w - action_w - gap).max(150.0);
+                    let model_tier = |id: &str| -> (&'static str, &'static str) {
+                        match id {
+                            "deformer_m" => ("MAX", "SLOW"),
+                            "deformer_s" => ("HIGH", "FAST"),
+                            "deformer_paper_adv" => ("MED+", "FAST"),
+                            _ => ("STD", "FAST"),
+                        }
+                    };
                     let selected_txt = if let Some(spec) = selected_spec {
+                        let (qual, spd) = model_tier(spec.id);
                         format!(
-                            "{} · {:.0}MB · {:.2}dB",
+                            "{} · {:.0}MB · {qual} / {spd}",
                             spec.id.replace('_', "-").to_uppercase(),
                             spec.approx_size_bytes as f64 / 1e6,
-                            spec.csdr_all
                         )
                     } else {
                         self.active_model_label()
@@ -1279,12 +1303,12 @@ impl DeformatorApp {
                                 for m in OFFICIAL_MODELS {
                                     let ok = is_model_installed(&self.models_dir, m);
                                     let tag = if ok { "READY" } else { "GET  " };
+                                    let (qual, spd) = model_tier(m.id);
                                     let label = format!(
-                                        "{tag}  {:<18} {:>3.0}MB · {:.2}dB · {:>3.0} TF",
+                                        "{tag}  {:<18} {:>3.0}MB · QUALITY {:<4} · {spd}",
                                         m.id.replace('_', "-").to_uppercase(),
                                         m.approx_size_bytes as f64 / 1e6,
-                                        m.csdr_all,
-                                        m.tflops_per_window
+                                        qual,
                                     );
                                     if ui
                                         .selectable_label(
@@ -1587,6 +1611,7 @@ impl DeformatorApp {
                 // ---------------- EXECUTE / ABORT ACTION BAR ----------------
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
+                    let settings_w = 32.0;
                     if self.is_separating {
                         let frac = self
                             .sep_progress
@@ -1599,8 +1624,9 @@ impl DeformatorApp {
                                 }
                             })
                             .unwrap_or(0.0);
-                        let abort_w = 132.0;
-                        let bar_w = (panel_w - abort_w - gap - 2.0).max(120.0);
+                        let abort_w = 116.0;
+                        let bar_w =
+                            (panel_w - abort_w - settings_w - gap * 2.0 - 2.0).max(100.0);
                         let (r, _) =
                             ui.allocate_exact_size(vec2(bar_w, 32.0), egui::Sense::hover());
                         let p = ui.painter();
@@ -1629,6 +1655,7 @@ impl DeformatorApp {
                     } else {
                         let can_run =
                             self.input_audio.is_some() && self.active_checkpoint_path().is_some();
+                        let run_w = (panel_w - settings_w - gap - 2.0).max(120.0);
                         let run_btn = egui::Button::new(
                             RichText::new("▶ SEPARATE STEMS")
                                 .font(font_bold(12.0))
@@ -1651,9 +1678,22 @@ impl DeformatorApp {
                                 FuiColors::BORDER
                             },
                         ));
-                        if ui.add_sized(vec2(panel_w - 2.0, 32.0), run_btn).clicked() {
+                        if ui.add_sized(vec2(run_w, 32.0), run_btn).clicked() {
                             self.start_separation();
                         }
+                    }
+
+                    if fui_icon_button(
+                        ui,
+                        settings_w,
+                        FuiIcon::Settings,
+                        self.show_settings,
+                        FuiColors::CRIMSON_DIM,
+                        "Engine & UI Settings",
+                    )
+                    .clicked()
+                    {
+                        self.show_settings = !self.show_settings;
                     }
                 });
 
@@ -1765,6 +1805,353 @@ impl DeformatorApp {
             }
         }
     }
+    fn draw_settings_modal(&mut self, ctx: &egui::Context) {
+        let screen = ctx.viewport_rect();
+        let mut open = self.show_settings;
+
+        // Dimmed interactive scrim on Order::Middle; clicking outside closes modal
+        egui::Area::new(egui::Id::unique("settings_scrim_area"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(4, 5, 8, 200));
+                if resp.clicked() {
+                    open = false;
+                }
+            });
+
+        let modal_w = 640.0_f32.min(screen.width() - 48.0);
+        egui::Window::new("settings_modal")
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(modal_w, 0.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(FuiColors::PANEL)
+                    .stroke(Stroke::new(1.0, FuiColors::BORDER_BRIGHT))
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+                // ---------------- TOP FUI HEADER BAR ----------------
+                let (hdr_rect, _) =
+                    ui.allocate_exact_size(vec2(modal_w, 32.0), egui::Sense::hover());
+                {
+                    let p = ui.painter();
+                    p.rect_filled(hdr_rect, 0.0, FuiColors::SURFACE);
+                    p.line_segment(
+                        [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+                        Stroke::new(1.0, FuiColors::BORDER),
+                    );
+                    p.text(
+                        pos2(hdr_rect.left() + 14.0, hdr_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "05 ENGINE & UI SETTINGS",
+                        font_bold(12.0),
+                        FuiColors::TEXT_PRIMARY,
+                    );
+                    p.text(
+                        pos2(hdr_rect.right() - 14.0, hdr_rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "ESC TO CLOSE",
+                        font_regular(10.5),
+                        FuiColors::TEXT_MUTED,
+                    );
+                }
+
+                // ---------------- BODY ----------------
+                let pad = 14.0;
+                let inner_w = modal_w - pad * 2.0;
+                let gap = 6.0;
+
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(pad as i8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(gap, gap);
+
+                        // Live runtime hardware telemetry strip (2 clean rows)
+                        let gui_adapter = self
+                            .gui_adapter_label
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| "AUTO".to_string());
+                        let (_, compute_name) = resolve_device(self.device_pref);
+                        let (info_rect, _) =
+                            ui.allocate_exact_size(vec2(inner_w, 48.0), egui::Sense::hover());
+                        {
+                            let p = ui.painter();
+                            p.rect_filled(info_rect, 0.0, FuiColors::VOID);
+                            p.rect_stroke(
+                                info_rect,
+                                0.0,
+                                Stroke::new(1.0, FuiColors::BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+                            let label_x = info_rect.left() + 12.0;
+                            let val_x = info_rect.left() + 126.0;
+                            let y1 = info_rect.top() + 15.0;
+                            let y2 = info_rect.top() + 33.0;
+                            p.text(
+                                pos2(label_x, y1),
+                                egui::Align2::LEFT_CENTER,
+                                "COMPUTE",
+                                font_bold(10.5),
+                                FuiColors::TEXT_MUTED,
+                            );
+                            p.text(
+                                pos2(val_x, y1),
+                                egui::Align2::LEFT_CENTER,
+                                compute_name,
+                                font_regular(11.0),
+                                FuiColors::TEXT_PRIMARY,
+                            );
+                            p.text(
+                                pos2(label_x, y2),
+                                egui::Align2::LEFT_CENTER,
+                                "GUI RENDERER",
+                                font_bold(10.5),
+                                FuiColors::TEXT_MUTED,
+                            );
+                            p.text(
+                                pos2(val_x, y2),
+                                egui::Align2::LEFT_CENTER,
+                                truncate_label(&gui_adapter, 54),
+                                font_regular(11.0),
+                                FuiColors::TEXT_SECONDARY,
+                            );
+                        }
+
+                        ui.add_space(4.0);
+
+                        let mut changed = false;
+                        let setting_card = |ui: &mut egui::Ui,
+                                            title: &str,
+                                            desc: &str,
+                                            value: &mut bool|
+                         -> bool {
+                            let row_h = 54.0;
+                            let (card_rect, _) =
+                                ui.allocate_exact_size(vec2(inner_w, row_h), egui::Sense::hover());
+                            let p = ui.painter();
+                            p.rect_filled(card_rect, 0.0, FuiColors::VOID);
+                            p.rect_stroke(
+                                card_rect,
+                                0.0,
+                                Stroke::new(1.0, FuiColors::BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+                            // Left crimson accent bar when active
+                            if *value {
+                                p.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        card_rect.min,
+                                        pos2(card_rect.left() + 2.0, card_rect.bottom()),
+                                    ),
+                                    0.0,
+                                    FuiColors::CRIMSON,
+                                );
+                            }
+                            p.text(
+                                pos2(card_rect.left() + 12.0, card_rect.top() + 18.0),
+                                egui::Align2::LEFT_CENTER,
+                                title,
+                                font_bold(12.0),
+                                FuiColors::TEXT_PRIMARY,
+                            );
+                            p.text(
+                                pos2(card_rect.left() + 12.0, card_rect.top() + 36.0),
+                                egui::Align2::LEFT_CENTER,
+                                desc,
+                                font_regular(11.0),
+                                FuiColors::TEXT_SECONDARY,
+                            );
+
+                            // Vertically centered ON / OFF button flush with right edge
+                            let btn_w = 78.0;
+                            let btn_h = 28.0;
+                            let btn_rect = egui::Rect::from_min_size(
+                                pos2(
+                                    card_rect.right() - 12.0 - btn_w,
+                                    card_rect.center().y - btn_h * 0.5,
+                                ),
+                                vec2(btn_w, btn_h),
+                            );
+                            let mut btn_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(btn_rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            let label = if *value { "ON" } else { "OFF" };
+                            if fui_button(
+                                &mut btn_ui,
+                                label,
+                                btn_w,
+                                btn_h,
+                                *value,
+                                FuiColors::CRIMSON,
+                            )
+                            .clicked()
+                            {
+                                *value = !*value;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+
+                        // On macOS GPU, native Apple MPSGraph fuses ops automatically; custom
+                        // CubeCL kernels apply on Windows/Linux (Vulkan/CUDA) or when
+                        // DEFORMATOR_USE_CUBECL=1 is explicitly set on macOS.
+                        let show_fused_toggle = !cfg!(target_os = "macos")
+                            || std::env::var_os("DEFORMATOR_USE_CUBECL").is_some();
+                        if show_fused_toggle
+                            && setting_card(
+                                ui,
+                                "CUSTOM FUSED KERNELS",
+                                "Fused CubeCL GPU ops (RMSNorm+FIS-RoPE, GroupNorm1+SiLU) · live toggle",
+                                &mut self.settings.fused_kernels,
+                            )
+                        {
+                            changed = true;
+                            self.push_log(format!(
+                                "FUSED KERNELS: {}",
+                                if self.settings.fused_kernels {
+                                    "ENABLED"
+                                } else {
+                                    "DISABLED (STANDARD OPS)"
+                                }
+                            ));
+                        }
+
+                        #[cfg(not(target_os = "macos"))]
+                        if setting_card(
+                            ui,
+                            "GUI ON CPU (ZERO GPU CONTENTION)",
+                            "Render UI on CPU (WARP / llvmpipe) so Vulkan/CUDA gets 100% GPU · restart",
+                            &mut self.settings.gui_cpu_renderer,
+                        ) {
+                            changed = true;
+                            self.settings_restart_needed = true;
+                            self.push_log(format!(
+                                "GUI CPU RENDERER: {} (RESTART TO APPLY)",
+                                if self.settings.gui_cpu_renderer {
+                                    "ON"
+                                } else {
+                                    "OFF"
+                                }
+                            ));
+                        }
+
+                        #[cfg(not(target_os = "macos"))]
+                        if setting_card(
+                            ui,
+                            "PREFER DISCRETE GPU",
+                            "Target DiscreteGpu(0) on Vulkan so laptops never pick Intel/AMD iGPU",
+                            &mut self.settings.prefer_discrete_gpu,
+                        ) {
+                            changed = true;
+                            if let Ok(mut guard) = self.cached_model.lock() {
+                                *guard = None;
+                            }
+                            self.push_log(format!(
+                                "PREFER DISCRETE GPU: {}",
+                                if self.settings.prefer_discrete_gpu {
+                                    "ON"
+                                } else {
+                                    "OFF"
+                                }
+                            ));
+                        }
+
+                        if setting_card(
+                            ui,
+                            "LOW-OVERHEAD UI DURING RENDER",
+                            "Cap UI refresh to ~15 FPS during separation to keep CPU/GPU on audio",
+                            &mut self.settings.throttle_ui_during_render,
+                        ) {
+                            changed = true;
+                        }
+
+                        if changed {
+                            self.settings.apply_runtime();
+                            self.settings.save();
+                        }
+
+                        ui.add_space(6.0);
+
+                        // ---------------- FOOTER BAR ----------------
+                        ui.horizontal(|ui| {
+                            if fui_button(
+                                ui,
+                                "RESET DEFAULTS",
+                                132.0,
+                                28.0,
+                                false,
+                                FuiColors::CRIMSON_DIM,
+                            )
+                            .clicked()
+                            {
+                                let prev_gui_cpu = self.settings.gui_cpu_renderer;
+                                self.settings = AppSettings::default();
+                                self.settings.apply_runtime();
+                                self.settings.save();
+                                if prev_gui_cpu != self.settings.gui_cpu_renderer {
+                                    self.settings_restart_needed = true;
+                                }
+                                self.push_log("SETTINGS RESET TO DEFAULTS");
+                            }
+
+                            if self.settings_restart_needed {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("RESTART TO APPLY GUI RENDERER")
+                                        .font(font_bold(11.0))
+                                        .color(FuiColors::CRIMSON_GLOW),
+                                );
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if fui_button(
+                                        ui,
+                                        "CLOSE",
+                                        92.0,
+                                        28.0,
+                                        true,
+                                        FuiColors::CRIMSON,
+                                    )
+                                    .clicked()
+                                    {
+                                        open = false;
+                                    }
+                                },
+                            );
+                        });
+                    });
+
+                // Crisp crimson corner L-brackets around modal frame
+                let r = ui.min_rect();
+                let p = ui.painter();
+                let len = 8.0;
+                let st = Stroke::new(1.5, FuiColors::CRIMSON);
+                p.line_segment([r.left_top(), pos2(r.left() + len, r.top())], st);
+                p.line_segment([r.left_top(), pos2(r.left(), r.top() + len)], st);
+                p.line_segment([r.right_top(), pos2(r.right() - len, r.top())], st);
+                p.line_segment([r.right_top(), pos2(r.right(), r.top() + len)], st);
+                p.line_segment([r.left_bottom(), pos2(r.left() + len, r.bottom())], st);
+                p.line_segment([r.left_bottom(), pos2(r.left(), r.bottom() - len)], st);
+                p.line_segment([r.right_bottom(), pos2(r.right() - len, r.bottom())], st);
+                p.line_segment([r.right_bottom(), pos2(r.right(), r.bottom() - len)], st);
+            });
+        self.show_settings = open;
+    }
 }
 
 impl eframe::App for DeformatorApp {
@@ -1790,7 +2177,16 @@ impl eframe::App for DeformatorApp {
             || self.downloading_model.is_some()
             || self.player.is_playing()
         {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            let interval_ms = if self.is_separating && self.settings.throttle_ui_during_render {
+                66
+            } else {
+                33
+            };
+            ctx.request_repaint_after(Duration::from_millis(interval_ms));
+        }
+
+        if self.show_settings && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_settings = false;
         }
 
         egui::CentralPanel::default()
@@ -1802,6 +2198,10 @@ impl eframe::App for DeformatorApp {
             .show(ui, |ui| {
                 self.draw_unified_workspace(ui);
             });
+
+        if self.show_settings {
+            self.draw_settings_modal(&ctx);
+        }
     }
 }
 

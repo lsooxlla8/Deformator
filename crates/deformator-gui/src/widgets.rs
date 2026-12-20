@@ -268,6 +268,7 @@ pub enum FuiIcon {
     Pause,
     Stop,
     Loop,
+    Settings,
 }
 
 /// Crisp vector FUI icon button drawn directly with `Painter` (razor-sharp on HiDPI).
@@ -363,6 +364,25 @@ pub fn fui_icon_button(
             p.line_segment([pos2(r, b), pos2(l + 1.5, b)], s);
             p.line_segment([pos2(l + 4.0, b - 2.6), pos2(l + 1.0, b)], s);
             p.line_segment([pos2(l + 4.0, b + 2.6), pos2(l + 1.0, b)], s);
+        }
+        FuiIcon::Settings => {
+            // Crisp 8-tooth vector gear icon
+            let r_inner = 2.4;
+            let r_ring = 5.0;
+            let r_tooth = 7.4;
+            p.circle_stroke(c, r_inner, Stroke::new(1.5, fg));
+            p.circle_stroke(c, r_ring, Stroke::new(1.5, fg));
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let (sn, cs) = ang.sin_cos();
+                p.line_segment(
+                    [
+                        pos2(c.x + cs * r_ring, c.y + sn * r_ring),
+                        pos2(c.x + cs * r_tooth, c.y + sn * r_tooth),
+                    ],
+                    Stroke::new(2.0, fg),
+                );
+            }
         }
     }
 

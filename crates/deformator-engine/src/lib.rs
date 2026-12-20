@@ -2,13 +2,16 @@
 
 pub mod blocks;
 pub mod hub;
+pub mod kernels;
 pub mod layers;
-pub mod model;
 #[cfg(target_os = "macos")]
 pub mod mps;
+pub mod model;
 pub mod separator;
 pub mod sparse;
 pub mod weights;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use burn::tensor::{DType, Device};
 use thiserror::Error;
@@ -17,8 +20,21 @@ pub use hub::{
     DownloadProgress, ModelSpec, OFFICIAL_MODELS, default_models_dir, default_output_dir,
     download_model, find_model, is_model_installed, model_path,
 };
+pub use kernels::{fused_kernels_enabled, set_fused_kernels_enabled};
 pub use model::{DeFormerModel, RenderStage};
 pub use separator::{SeparationProgress, SeparationResult, Separator};
+
+static PREFER_DISCRETE_GPU: AtomicBool = AtomicBool::new(true);
+
+/// Control whether Vulkan/WGPU explicitly targets `DiscreteGpu(0)` before falling back to
+/// `DefaultDevice` (default: `true`, prevents hybrid laptops from picking Intel/AMD iGPU).
+pub fn set_prefer_discrete_gpu(enabled: bool) {
+    PREFER_DISCRETE_GPU.store(enabled, Ordering::Relaxed);
+}
+
+pub fn prefer_discrete_gpu() -> bool {
+    PREFER_DISCRETE_GPU.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Precision {
@@ -76,17 +92,47 @@ pub fn resolve_device(pref: DevicePreference) -> (Device, &'static str) {
             }
             #[cfg(all(not(feature = "cuda"), not(target_os = "macos")))]
             {
+                use burn::tensor::DeviceKind;
                 // Pin Vulkan SPIR-V so Windows & Linux unlock VK_KHR_cooperative_matrix
                 // (Tensor Cores on NVIDIA RTX / AMD RDNA3+ / Intel Arc) instead of falling
                 // back to slow WGSL-only DX12!
+                if prefer_discrete_gpu() {
+                    if let Some(dev) = probe_discrete_vulkan() {
+                        return (dev, "Vulkan SPIR-V (Discrete GPU)");
+                    }
+                }
                 return (
-                    Device::vulkan(Default::default()),
+                    Device::vulkan(DeviceKind::DefaultDevice),
                     "Vulkan SPIR-V (CubeCL)",
                 );
             }
             #[allow(unreachable_code)]
             (Device::default(), "Default")
         }
+    }
+}
+
+/// Probe once whether a discrete Vulkan GPU (`DiscreteGpu(0)`) is available so hybrid laptops
+/// never accidentally select an integrated Intel/AMD GPU, while iGPU-only machines fall back
+/// cleanly without panicking.
+#[cfg(all(not(feature = "cuda"), not(target_os = "macos")))]
+fn probe_discrete_vulkan() -> Option<Device> {
+    use burn::tensor::{DeviceKind, Tensor};
+    use std::sync::OnceLock;
+
+    static HAS_DISCRETE: OnceLock<bool> = OnceLock::new();
+    let has = *HAS_DISCRETE.get_or_init(|| {
+        std::panic::catch_unwind(|| {
+            let dev = Device::vulkan(DeviceKind::DiscreteGpu(0));
+            let t = Tensor::<1>::zeros([1], &dev);
+            t.device().sync().is_ok()
+        })
+        .unwrap_or(false)
+    });
+    if has {
+        Some(Device::vulkan(DeviceKind::DiscreteGpu(0)))
+    } else {
+        None
     }
 }
 

@@ -2,10 +2,57 @@
 
 mod app;
 mod audio_player;
+mod settings;
 mod theme;
 mod widgets;
 
+use std::sync::{Arc, Mutex};
+
 use eframe::egui;
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use eframe::wgpu;
+
+// Ensure NVIDIA Optimus & AMD PowerXpress laptops always expose the discrete GPU to Vulkan/CUDA
+// without requiring users to touch Windows Graphics Settings. The GUI itself explicitly selects
+// a CPU software adapter (WARP / llvmpipe) below so compute gets 100% exclusive GPU access.
+#[cfg(target_os = "windows")]
+#[unsafe(no_mangle)]
+pub static NvOptimusEnablement: u32 = 1;
+
+#[cfg(target_os = "windows")]
+#[unsafe(no_mangle)]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
+fn adapter_rank(device_type: wgpu::DeviceType, prefer_cpu: bool) -> u8 {
+    if prefer_cpu {
+        match device_type {
+            wgpu::DeviceType::Cpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Other => 3,
+            wgpu::DeviceType::DiscreteGpu => 4,
+        }
+    } else {
+        match device_type {
+            wgpu::DeviceType::IntegratedGpu => 0,
+            wgpu::DeviceType::DiscreteGpu => 1,
+            wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Other => 3,
+            wgpu::DeviceType::Cpu => 4,
+        }
+    }
+}
+
+fn format_adapter_info(info: &wgpu::AdapterInfo) -> String {
+    let kind = match info.device_type {
+        wgpu::DeviceType::Cpu => "CPU SOFTWARE",
+        wgpu::DeviceType::IntegratedGpu => "INTEGRATED GPU",
+        wgpu::DeviceType::DiscreteGpu => "DISCRETE GPU",
+        wgpu::DeviceType::VirtualGpu => "VIRTUAL GPU",
+        wgpu::DeviceType::Other => "OTHER",
+    };
+    format!("{} [{}]", info.name, kind)
+}
 
 fn main() -> eframe::Result<()> {
     // winit 0.30 only implements file drag-and-drop (XDND) on X11/XWayland, not native Wayland.
@@ -37,12 +84,44 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    let app_settings = settings::AppSettings::load();
+    app_settings.apply_runtime();
+
+    let prefer_cpu_gui = app_settings.gui_cpu_renderer;
+    let gui_adapter_label = Arc::new(Mutex::new("AUTO".to_string()));
+    let gui_adapter_label_cb = Arc::clone(&gui_adapter_label);
+
+    let mut wgpu_setup = WgpuSetupCreateNew::without_display_handle();
+    wgpu_setup.power_preference = wgpu::PowerPreference::LowPower;
+    wgpu_setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+        let mut candidates: Vec<&wgpu::Adapter> = adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .collect();
+        if candidates.is_empty() {
+            candidates = adapters.iter().collect();
+        }
+        candidates.sort_by_key(|a| adapter_rank(a.get_info().device_type, prefer_cpu_gui));
+        if let Some(best) = candidates.into_iter().next() {
+            if let Ok(mut guard) = gui_adapter_label_cb.lock() {
+                *guard = format_adapter_info(&best.get_info());
+            }
+            Ok(best.clone())
+        } else {
+            Err("No compatible wgpu adapter found for GUI".to_string())
+        }
+    }));
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Deformator")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1060.0, 680.0])
             .with_drag_and_drop(true),
+        wgpu_options: WgpuConfiguration {
+            wgpu_setup: WgpuSetup::CreateNew(wgpu_setup),
+            ..Default::default()
+        },
         ..Default::default()
     };
 
@@ -54,6 +133,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Deformator",
         options,
-        Box::new(move |cc| Ok(Box::new(app::DeformatorApp::new(cc, initial_file)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::DeformatorApp::new(
+                cc,
+                initial_file,
+                app_settings,
+                gui_adapter_label,
+            )))
+        }),
     )
 }

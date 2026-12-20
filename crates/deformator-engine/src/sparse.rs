@@ -1,7 +1,7 @@
-use burn::tensor::activation::{gelu, glu, silu};
+use burn::tensor::activation::{gelu, glu};
 use burn::tensor::module::{conv1d, conv2d, conv_transpose2d};
 use burn::tensor::ops::{ConvOptions, ConvTransposeOptions};
-use burn::tensor::{DType, Tensor};
+use burn::tensor::Tensor;
 use deformator_pt::{BandSpec, band_padding, band_sizes};
 
 use crate::EngineError;
@@ -27,16 +27,23 @@ impl GroupNorm1 {
     }
 
     pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
-        let orig_dtype = x.dtype();
-        let [n, c, t] = x.dims();
-        let xf = x.cast(DType::F32);
-        let flat = xf.reshape([n, c * t]);
-        let mean = flat.clone().mean_dim(1); // [N, 1]
-        let centered = flat - mean;
-        let var = centered.clone().powi_scalar(2).mean_dim(1); // [N, 1]
-        let norm = centered / (var + self.eps).sqrt();
-        let norm = norm.reshape([n, c, t]).cast(orig_dtype);
-        norm * self.weight.clone() + self.bias.clone()
+        crate::kernels::group_norm1_3d_checked(
+            x,
+            self.weight.clone(),
+            self.bias.clone(),
+            self.eps,
+            false,
+        )
+    }
+
+    pub fn forward_silu(&self, x: Tensor<3>) -> Tensor<3> {
+        crate::kernels::group_norm1_3d_checked(
+            x,
+            self.weight.clone(),
+            self.bias.clone(),
+            self.eps,
+            true,
+        )
     }
 }
 
@@ -91,8 +98,7 @@ impl GatedConvLayer {
             Some(self.depthwise_b.clone()),
             ConvOptions::new([1], [pad], [1], self.hidden),
         );
-        let h = self.norm_hidden.forward(h);
-        let h = silu(h);
+        let h = self.norm_hidden.forward_silu(h);
         conv1d(
             h,
             self.project_w.clone(),

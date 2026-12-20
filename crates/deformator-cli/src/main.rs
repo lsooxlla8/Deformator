@@ -2,6 +2,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+// Ensure NVIDIA Optimus & AMD PowerXpress laptops expose the discrete GPU to Vulkan/CUDA
+// without requiring users to configure Windows Graphics Settings.
+#[cfg(target_os = "windows")]
+#[unsafe(no_mangle)]
+pub static NvOptimusEnablement: u32 = 1;
+
+#[cfg(target_os = "windows")]
+#[unsafe(no_mangle)]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use deformator_audio::{OutputFormat, decode_media, write_audio};

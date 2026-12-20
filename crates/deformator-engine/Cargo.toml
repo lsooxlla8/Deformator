@@ -27,6 +27,11 @@ directories.workspace = true
 deformator-pt.workspace = true
 deformator-audio.workspace = true
 burn = { version = "0.22", default-features = false, features = ["std", "autotune"] }
+burn-backend = { version = "0.22", default-features = false }
+burn-cubecl = { version = "0.22", default-features = false }
+burn-fusion = { version = "0.22", default-features = false }
+burn-ir = { version = "0.22", default-features = false }
+cubecl = { version = "0.11", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

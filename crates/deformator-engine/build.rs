@@ -1,5 +1,6 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    #[cfg(target_os = "macos")]
+    {
         println!("cargo:rerun-if-changed=mps/deformer_mps.m");
         cc::Build::new()
             .file("mps/deformer_mps.m")

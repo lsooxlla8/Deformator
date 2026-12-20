@@ -3047,7 +3047,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deformator-audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flacenc",
  "hound",
@@ -3060,7 +3060,7 @@ dependencies = [
 
 [[package]]
 name = "deformator-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3074,11 +3074,16 @@ dependencies = [
 
 [[package]]
 name = "deformator-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "burn",
+ "burn-backend",
+ "burn-cubecl",
+ "burn-fusion",
+ "burn-ir",
  "cc",
+ "cubecl",
  "deformator-audio",
  "deformator-pt",
  "directories",
@@ -3095,23 +3100,26 @@ dependencies = [
 
 [[package]]
 name = "deformator-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "cpal",
  "deformator-audio",
  "deformator-engine",
  "deformator-pt",
+ "directories",
  "eframe",
  "open",
  "rfd",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
 name = "deformator-pt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "half",
  "hex",

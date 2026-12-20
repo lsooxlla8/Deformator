@@ -245,8 +245,20 @@ impl JointAttention {
         let k = parts.next().unwrap().squeeze_dim::<4>(0);
         let v = parts.next().unwrap().squeeze_dim::<4>(0);
 
-        let q = self.rope.rotate(self.q_norm.forward(q));
-        let k = self.rope.rotate(self.k_norm.forward(k));
+        let q = crate::kernels::rms_norm_rope_4d_checked(
+            q,
+            self.q_norm.scale.clone(),
+            self.rope.cos.clone(),
+            self.rope.sin_signed.clone(),
+            self.q_norm.eps,
+        );
+        let k = crate::kernels::rms_norm_rope_4d_checked(
+            k,
+            self.k_norm.scale.clone(),
+            self.rope.cos.clone(),
+            self.rope.sin_signed.clone(),
+            self.k_norm.eps,
+        );
 
         let o = if is_f32 {
             // Bypass CubeCL FlashUnit autotune in FP32 (which can stall/TDR on DX12/Vulkan);

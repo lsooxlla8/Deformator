@@ -34,3 +34,6 @@ burn = { version = "0.22", default-features = false, features = ["metal", "fusio
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 burn = { version = "0.22", default-features = false, features = ["vulkan", "fusion"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1.2"

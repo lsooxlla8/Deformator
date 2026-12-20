@@ -4,6 +4,8 @@ pub mod blocks;
 pub mod hub;
 pub mod layers;
 pub mod model;
+#[cfg(target_os = "macos")]
+pub mod mps;
 pub mod separator;
 pub mod sparse;
 pub mod weights;
@@ -70,7 +72,7 @@ pub fn resolve_device(pref: DevicePreference) -> (Device, &'static str) {
             }
             #[cfg(all(not(feature = "cuda"), target_os = "macos"))]
             {
-                return (Device::metal(Default::default()), "Apple Metal (CubeCL)");
+                return (Device::metal(Default::default()), "Apple MPSGraph (Metal)");
             }
             #[cfg(all(not(feature = "cuda"), not(target_os = "macos")))]
             {

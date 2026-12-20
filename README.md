@@ -9,9 +9,10 @@ Meta FAIR's **DeFormer** architecture on **Burn + CubeCL**.
 Drop any audio or video file (`MP3`, `WAV`, `FLAC`, `M4A`, `AAC`, `ALAC`,
 `OGG`, `AIFF`, `CAF`, `MP4`, `MOV`, `MKV`, `WebM`) straight into the window —
 audio tracks are decoded natively in Rust without Python or bundled FFmpeg
-sidecars, separated on your GPU (**Apple Metal**, **Vulkan / DX12 via WGPU**,
-or **NVIDIA CUDA**, with a pure-Rust **Burn Flex** CPU fallback), and written
-right next to the input file into `<filename>_stems/`.
+sidecars, separated on your GPU (**native Apple `MPSGraph` Metal** on macOS,
+**Vulkan SPIR-V Tensor Cores (`VK_KHR_cooperative_matrix`)** via Burn + CubeCL
+on Windows & Linux, or optional **NVIDIA CUDA**, with a pure-Rust **Burn Flex**
+CPU fallback), and written right next to the input file into `<filename>_stems/`.
 
 The interface gives you a live DSP & neural telemetry pipeline (real stereo PCM
 oscilloscope, calibrated 4096-pt FFT spectrum, DeFormer 3-band Parseval energy
